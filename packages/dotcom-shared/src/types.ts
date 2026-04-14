@@ -180,6 +180,10 @@ export type ZServerSentPacket =
 			mutationId: string
 			errorCode: ZErrorCode
 	  }
+	| {
+			type: 'error'
+			error: { code: string; message: string; details?: Record<string, unknown> }
+	  }
 
 export type ZServerSentMessage = ZServerSentPacket[]
 

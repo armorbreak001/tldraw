@@ -245,6 +245,9 @@ export class UserDataSyncer {
 	private queue = new ExecutionQueue()
 
 	numConsecutiveReboots = 0
+	consecutiveRebootLoops = 0
+
+	private static readonly MAX_REBOOT_LOOP_ATTEMPTS = 3
 
 	async reboot({
 		delay = true,
@@ -288,6 +291,7 @@ export class UserDataSyncer {
 			this.log.debug('rebooted', res)
 			if (res === 'ok') {
 				this.numConsecutiveReboots = 0
+				this.consecutiveRebootLoops = 0
 			} else {
 				this.reboot({ hard: this.numConsecutiveReboots > 4, source: source + '_retry' })
 			}
@@ -481,7 +485,39 @@ export class UserDataSyncer {
 
 			if (res.type === 'reboot') {
 				this.logEvent({ type: 'not_enough_history_for_fast_reboot', id: this.userId })
-				if (hard) throw new Error('reboot loop, waiting')
+				if (hard) {
+					this.consecutiveRebootLoops++
+					this.log.warn(
+						`Reboot loop detected (attempt ${this.consecutiveRebootLoops}/${UserDataSyncer.MAX_REBOOT_LOOP_ATTEMPTS}). ` +
+							'This usually happens when the database has been reset but the browser still has cached state.'
+					)
+					if (this.consecutiveRebootLoops >= UserDataSyncer.MAX_REBOOT_LOOP_ATTEMPTS) {
+						// We've hit the retry limit for reboot loops.
+						// Instead of looping forever, notify the client and reset to a clean state.
+						this.logEvent({ type: 'reboot_loop_exhausted', id: this.userId })
+						this.log.error(
+							'Reboot loop exhausted after %d attempts. Notifying client to clear storage.',
+							this.consecutiveRebootLoops
+						)
+						this.broadcast({
+							type: 'error',
+							error: {
+								code: 'REBOOT_LOOP_DETECTED',
+								message:
+									'Sync state is out of sync with the server. This can happen after a database reset. ' +
+									'Please clear your browser storage (Application > Clear site data) and refresh the page.',
+								details: { attempts: this.consecutiveRebootLoops },
+							},
+						})
+						// Reset the loop counter so future reboots (after user fixes the issue) start fresh
+						this.consecutiveRebootLoops = 0
+						// Return without throwing — this breaks the loop
+						return
+					}
+					throw new Error(
+						`reboot loop (attempt ${this.consecutiveRebootLoops}/${UserDataSyncer.MAX_REBOOT_LOOP_ATTEMPTS}), waiting`
+					)
+				}
 				return this.boot(true, signal)
 			}
 			resumeData = { sequenceId: res.sequenceId, lastSequenceNumber: res.sequenceNumber }
